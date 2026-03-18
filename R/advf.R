@@ -4,7 +4,8 @@ utils::globalVariables(c(
  "Effect", "Estimate", "CI_lower", "CI_upper", "pval", "Proportion",
  "lhs", "op", "rhs", "est", "se", "pvalue", "ci.lower", "ci.upper",
  "y.level", "RRR", ".", "outcome", "variable", "value", "RRR_CI",
- "Path", "SE", "CI"
+ "Path", "SE", "CI", "PR", "lower", "upper", "Variables", "PR_CI",
+ "e_value", "e_value_ci", "RERI", "AP", "S_index"
 ))
 
 # =============================================================================
@@ -534,4 +535,425 @@ multinomPlotf <- function(model, title = "Relative Risk Ratios") {
 
     return(p)
   })
+}
+
+# =============================================================================
+# MODIFIED POISSON REGRESSION (Prevalence Ratio)
+# =============================================================================
+
+#' Modified Poisson Regression for Prevalence Ratio
+#'
+#' Fits a Poisson regression model with robust (sandwich) standard errors
+#' to estimate Prevalence Ratios (PR) directly. Recommended when outcome
+#' prevalence > 10% where OR overestimates PR.
+#'
+#' @param data A data frame containing the variables.
+#' @param formula A formula specifying the model.
+#' @param ... Additional arguments passed to glm().
+#'
+#' @return A list containing model, robust results, and PR estimates.
+#' @export
+#'
+#' @references
+#' Zou (2004) A Modified Poisson Regression Approach to Prospective Studies
+#' with Binary Data. American Journal of Epidemiology.
+#'
+#' @examples
+#' \dontrun{
+#' result <- prf(df, msd ~ shift_work + age + sex)
+#' prTabf(result)
+#' }
+prf <- function(data, formula, ...) {
+  if (!requireNamespace("sandwich", quietly = TRUE)) {
+    stop("Package 'sandwich' is required. Install with: install.packages('sandwich')")
+  }
+  if (!requireNamespace("lmtest", quietly = TRUE)) {
+    stop("Package 'lmtest' is required. Install with: install.packages('lmtest')")
+  }
+
+  # Fit Poisson model
+
+  model <- stats::glm(formula, data = data, family = stats::poisson(link = "log"), ...)
+
+  # Calculate robust (sandwich) standard errors
+  robust_vcov <- sandwich::vcovHC(model, type = "HC1")
+  robust_test <- lmtest::coeftest(model, vcov = robust_vcov)
+
+  # Extract results
+  coef_names <- rownames(robust_test)
+  estimates <- robust_test[, 1]
+  robust_se <- robust_test[, 2]
+  z_values <- robust_test[, 3]
+  p_values <- robust_test[, 4]
+
+  # Calculate PR and CI
+  pr <- exp(estimates)
+  ci_lower <- exp(estimates - 1.96 * robust_se)
+  ci_upper <- exp(estimates + 1.96 * robust_se)
+
+  # Create result data frame
+  result_df <- data.frame(
+    term = coef_names,
+    estimate = estimates,
+    robust_se = robust_se,
+    PR = pr,
+    lower = ci_lower,
+    upper = ci_upper,
+    z = z_values,
+    p.value = p_values,
+    stringsAsFactors = FALSE,
+    row.names = NULL
+  )
+
+  result <- list(
+    model = model,
+    robust_vcov = robust_vcov,
+    robust_test = robust_test,
+    pr_table = result_df
+  )
+
+  class(result) <- c("prf_result", class(result))
+  return(result)
+}
+
+#' Modified Poisson Results Table
+#'
+#' Creates an HTML table showing Prevalence Ratios (PR) and 95% CI
+#' from modified Poisson regression.
+#'
+#' @param result A result object from `prf()`.
+#' @param digits Number of decimal places. Default is 2.
+#'
+#' @return An htmlTable object.
+#' @import dplyr htmlTable
+#' @export
+#'
+#' @examples
+#' \dontrun{
+#' result <- prf(df, msd ~ shift_work + age + sex)
+#' prTabf(result)
+#' }
+prTabf <- function(result, digits = 2) {
+  suppressWarnings({
+    df <- result$pr_table %>%
+      dplyr::filter(term != "(Intercept)") %>%
+      dplyr::mutate(
+        PR_CI = sprintf(paste0("%.", digits, "f (%.", digits, "f-%.", digits, "f)"),
+                       PR, lower, upper),
+        PR_CI = ifelse(p.value < 0.05, paste0("<b>", PR_CI, "</b>"), PR_CI),
+        p.value = ifelse(p.value < 0.001, "<0.001", sprintf("%.3f", p.value))
+      ) %>%
+      dplyr::select(Variables = term, `PR (95% CI)` = PR_CI, `p-value` = p.value)
+
+    df %>%
+      htmlTable::addHtmlTableStyle(align = "lcc") %>%
+      htmlTable::htmlTable(
+        rnames = FALSE,
+        caption = "Modified Poisson Regression: Prevalence Ratio (Robust SE)"
+      )
+  })
+}
+
+# =============================================================================
+# E-VALUE (Sensitivity Analysis for Unmeasured Confounding)
+# =============================================================================
+
+#' E-value Calculator for Unmeasured Confounding
+#'
+#' Calculates the E-value, which quantifies the minimum strength of association
+#' that an unmeasured confounder would need to have with both the exposure and
+#' outcome to fully explain away the observed association.
+#'
+#' @param RR Point estimate (Risk Ratio, Prevalence Ratio, or OR approximating RR).
+#' @param ci_lower Lower bound of 95% CI.
+#' @param ci_upper Upper bound of 95% CI.
+#' @param type Type of estimate: "RR" (default) or "OR".
+#'
+#' @return A list with E-values for point estimate and CI.
+#' @export
+#'
+#' @references
+#' VanderWeele TJ, Ding P. (2017) Sensitivity Analysis in Observational Research:
+#' Introducing the E-Value. Annals of Internal Medicine.
+#'
+#' @examples
+#' \dontrun{
+#' # For PR = 1.5 (95% CI: 1.2-1.8)
+#' evalf(RR = 1.5, ci_lower = 1.2, ci_upper = 1.8)
+#' }
+evalf <- function(RR, ci_lower = NULL, ci_upper = NULL, type = "RR") {
+  # Convert OR to RR approximation if needed (for rare outcomes)
+  if (type == "OR" && RR > 1) {
+    # Square root transformation for OR -> RR approximation
+    RR <- sqrt(RR)
+    if (!is.null(ci_lower)) ci_lower <- sqrt(ci_lower)
+    if (!is.null(ci_upper)) ci_upper <- sqrt(ci_upper)
+    warning("OR converted to approximate RR using square root transformation.")
+  }
+
+  # E-value formula: E = RR + sqrt(RR * (RR - 1))
+  calc_evalue <- function(rr) {
+    if (is.na(rr) || rr < 1) {
+      # For protective effects (RR < 1), use reciprocal
+      if (!is.na(rr) && rr > 0 && rr < 1) {
+        rr <- 1 / rr
+      } else {
+        return(NA)
+      }
+    }
+    rr + sqrt(rr * (rr - 1))
+  }
+
+  e_point <- calc_evalue(RR)
+
+  # E-value for CI (use the bound closer to null)
+  e_ci <- NA
+  if (!is.null(ci_lower) && !is.null(ci_upper)) {
+    if (RR >= 1) {
+      # For harmful effect, use lower CI
+      if (ci_lower >= 1) {
+        e_ci <- calc_evalue(ci_lower)
+      } else {
+        e_ci <- 1  # CI includes null
+      }
+    } else {
+      # For protective effect, use upper CI
+      if (ci_upper <= 1) {
+        e_ci <- calc_evalue(1/ci_upper)
+      } else {
+        e_ci <- 1  # CI includes null
+      }
+    }
+  }
+
+  result <- list(
+    RR = RR,
+    ci_lower = ci_lower,
+    ci_upper = ci_upper,
+    e_value = e_point,
+    e_value_ci = e_ci
+  )
+
+  class(result) <- c("evalf_result", class(result))
+
+  # Print interpretation
+  cat("=== E-value Analysis ===\n")
+  cat(sprintf("Point Estimate (RR/PR): %.2f\n", RR))
+  if (!is.null(ci_lower) && !is.null(ci_upper)) {
+    cat(sprintf("95%% CI: %.2f - %.2f\n", ci_lower, ci_upper))
+  }
+  cat("\n")
+  cat(sprintf("E-value (point estimate): %.2f\n", e_point))
+  if (!is.na(e_ci)) {
+    cat(sprintf("E-value (CI limit): %.2f\n", e_ci))
+  }
+  cat("\n")
+  cat("Interpretation:\n")
+  cat(sprintf("  An unmeasured confounder would need to be associated with\n"))
+  cat(sprintf("  both exposure and outcome by RR >= %.2f to explain away\n", e_point))
+  cat(sprintf("  the observed effect.\n"))
+  if (!is.na(e_ci) && e_ci > 1) {
+    cat(sprintf("  To move the CI to include the null, RR >= %.2f would be needed.\n", e_ci))
+  }
+
+  invisible(result)
+}
+
+# =============================================================================
+# ADDITIVE INTERACTION (RERI, AP, S)
+# =============================================================================
+
+#' Additive Interaction Analysis
+#'
+#' Calculates measures of additive interaction (biological interaction):
+#' RERI (Relative Excess Risk due to Interaction), AP (Attributable Proportion),
+#' and S (Synergy Index). These are preferred over multiplicative interaction
+#' for public health interpretation.
+#'
+#' @param data A data frame containing the variables.
+#' @param Y Outcome variable name (binary: 0/1).
+#' @param X1 First exposure variable name (binary: 0/1).
+#' @param X2 Second exposure variable name (binary: 0/1).
+#' @param covars Character vector of covariate names. Default is NULL.
+#'
+#' @return A list with RERI, AP, S estimates and confidence intervals.
+#' @export
+#'
+#' @references
+#' Rothman KJ. (1976) The estimation of synergy or antagonism.
+#' American Journal of Epidemiology.
+#'
+#' @examples
+#' \dontrun{
+#' # Test additive interaction between shift_work and low_support
+#' result <- interAdditivef(df, "depression", "shift_work", "low_support",
+#'                          covars = c("age", "sex"))
+#' }
+interAdditivef <- function(data, Y, X1, X2, covars = NULL) {
+
+  # Create joint exposure variable
+  data$.X1 <- as.numeric(data[[X1]])
+  data$.X2 <- as.numeric(data[[X2]])
+
+  # Create 4 exposure categories
+  # 00 = reference, 01 = X2 only, 10 = X1 only, 11 = both
+  data$.joint <- factor(
+    paste0(data$.X1, data$.X2),
+    levels = c("00", "01", "10", "11")
+  )
+
+  # Build formula
+  if (!is.null(covars) && length(covars) > 0) {
+    covar_str <- paste(covars, collapse = " + ")
+    formula <- stats::as.formula(paste(Y, "~ .joint +", covar_str))
+  } else {
+    formula <- stats::as.formula(paste(Y, "~ .joint"))
+  }
+
+  # Fit logistic model
+  model <- stats::glm(formula, data = data, family = stats::binomial())
+
+  # Extract ORs
+  coefs <- stats::coef(model)
+  vcov_mat <- stats::vcov(model)
+
+  # Get indices for joint exposure terms
+  idx_01 <- which(names(coefs) == ".joint01")
+  idx_10 <- which(names(coefs) == ".joint10")
+  idx_11 <- which(names(coefs) == ".joint11")
+
+  # ORs
+  OR_01 <- exp(coefs[idx_01])  # X2 only
+  OR_10 <- exp(coefs[idx_10])  # X1 only
+  OR_11 <- exp(coefs[idx_11])  # Both
+
+  # RERI = OR_11 - OR_10 - OR_01 + 1
+  RERI <- OR_11 - OR_10 - OR_01 + 1
+
+  # AP = RERI / OR_11
+  AP <- RERI / OR_11
+
+  # S = (OR_11 - 1) / ((OR_10 - 1) + (OR_01 - 1))
+  S <- (OR_11 - 1) / ((OR_10 - 1) + (OR_01 - 1))
+
+  # Delta method for CI (simplified)
+  # Using bootstrap or delta method is complex; provide point estimates
+  # For rigorous CI, consider using interactionR package
+
+  # Standard errors via delta method (approximate)
+  se_01 <- sqrt(vcov_mat[idx_01, idx_01])
+  se_10 <- sqrt(vcov_mat[idx_10, idx_10])
+  se_11 <- sqrt(vcov_mat[idx_11, idx_11])
+
+  # Approximate SE for RERI using delta method
+  # d(RERI)/d(beta_11) = OR_11, d(RERI)/d(beta_10) = -OR_10, etc.
+  grad_reri <- c(
+    -OR_01,  # d/d(beta_01)
+    -OR_10,  # d/d(beta_10)
+    OR_11    # d/d(beta_11)
+  )
+  vcov_sub <- vcov_mat[c(idx_01, idx_10, idx_11), c(idx_01, idx_10, idx_11)]
+  var_reri <- t(grad_reri) %*% vcov_sub %*% grad_reri
+  se_reri <- sqrt(as.numeric(var_reri))
+
+  RERI_lower <- RERI - 1.96 * se_reri
+  RERI_upper <- RERI + 1.96 * se_reri
+
+  # AP CI (approximate)
+  AP_lower <- AP - 1.96 * (se_reri / OR_11)
+  AP_upper <- AP + 1.96 * (se_reri / OR_11)
+
+  # Test for RERI = 0
+  z_reri <- RERI / se_reri
+  p_reri <- 2 * (1 - stats::pnorm(abs(z_reri)))
+
+  result <- list(
+    OR_X1_only = OR_10,
+    OR_X2_only = OR_01,
+    OR_both = OR_11,
+    RERI = RERI,
+    RERI_lower = RERI_lower,
+    RERI_upper = RERI_upper,
+    RERI_p = p_reri,
+    AP = AP,
+    AP_lower = AP_lower,
+    AP_upper = AP_upper,
+    S = S,
+    model = model,
+    exposure_vars = c(X1, X2)
+  )
+
+  class(result) <- c("interAdditive_result", class(result))
+
+  # Print results
+  cat("=== Additive Interaction Analysis ===\n\n")
+  cat("Exposure variables:\n")
+  cat(sprintf("  X1: %s\n", X1))
+  cat(sprintf("  X2: %s\n", X2))
+  cat("\n")
+  cat("Odds Ratios (reference: neither exposure):\n")
+  cat(sprintf("  OR (X1 only): %.2f\n", OR_10))
+  cat(sprintf("  OR (X2 only): %.2f\n", OR_01))
+  cat(sprintf("  OR (both):    %.2f\n", OR_11))
+  cat("\n")
+  cat("Additive Interaction Measures:\n")
+  cat(sprintf("  RERI: %.2f (95%% CI: %.2f to %.2f), p = %.4f\n",
+              RERI, RERI_lower, RERI_upper, p_reri))
+  cat(sprintf("  AP:   %.2f (95%% CI: %.2f to %.2f)\n",
+              AP, AP_lower, AP_upper))
+  cat(sprintf("  S:    %.2f\n", S))
+  cat("\n")
+  cat("Interpretation:\n")
+  cat("  RERI > 0: Positive additive interaction (synergy)\n")
+  cat("  RERI = 0: No additive interaction\n")
+  cat("  RERI < 0: Negative additive interaction (antagonism)\n")
+  cat("  AP: Proportion of disease among doubly exposed attributable to interaction\n")
+  cat("  S > 1: Synergy, S = 1: No interaction, S < 1: Antagonism\n")
+
+  invisible(result)
+}
+
+#' Additive Interaction Results Table
+#'
+#' Creates an HTML table summarizing additive interaction results.
+#'
+#' @param result A result object from `interAdditivef()`.
+#' @param digits Number of decimal places. Default is 2.
+#'
+#' @return An htmlTable object.
+#' @import htmlTable
+#' @export
+interAdditiveTabf <- function(result, digits = 2) {
+  summary_df <- data.frame(
+    Measure = c("OR (X1 only)", "OR (X2 only)", "OR (both)", "RERI", "AP", "S"),
+    Estimate = c(
+      sprintf(paste0("%.", digits, "f"), result$OR_X1_only),
+      sprintf(paste0("%.", digits, "f"), result$OR_X2_only),
+      sprintf(paste0("%.", digits, "f"), result$OR_both),
+      sprintf(paste0("%.", digits, "f"), result$RERI),
+      sprintf(paste0("%.", digits, "f"), result$AP),
+      sprintf(paste0("%.", digits, "f"), result$S)
+    ),
+    `95% CI` = c(
+      "-", "-", "-",
+      sprintf("%.2f to %.2f", result$RERI_lower, result$RERI_upper),
+      sprintf("%.2f to %.2f", result$AP_lower, result$AP_upper),
+      "-"
+    ),
+    `p-value` = c(
+      "-", "-", "-",
+      ifelse(result$RERI_p < 0.001, "<0.001", sprintf("%.3f", result$RERI_p)),
+      "-", "-"
+    ),
+    stringsAsFactors = FALSE,
+    check.names = FALSE
+  )
+
+  summary_df %>%
+    htmlTable::addHtmlTableStyle(align = "lccc") %>%
+    htmlTable::htmlTable(
+      rnames = FALSE,
+      caption = sprintf("Additive Interaction: %s x %s",
+                       result$exposure_vars[1], result$exposure_vars[2])
+    )
 }

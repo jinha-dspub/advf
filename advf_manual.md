@@ -1,7 +1,7 @@
 # advf 패키지 사용 설명서
 
-> **Version**: 0.0.1.0
-> **Purpose**: 공중보건 역학연구를 위한 고급 분석 함수 (매개분석, 경로분석, 다항로지스틱)
+> **Version**: 0.0.2.0
+> **Purpose**: 공중보건 역학연구를 위한 고급 분석 함수 (매개분석, 경로분석, 다항로지스틱, Modified Poisson, E-value, 부가적 상호작용)
 
 ---
 
@@ -44,6 +44,26 @@ library(advf)
 | `multinomf(data, formula, ref)` | 다항 로지스틱 회귀 | multinom object |
 | `multinomTabf(model)` | RRR (95% CI) 테이블 | htmlTable |
 | `multinomPlotf(model)` | RRR Forest plot | ggplot |
+
+### 2.4 Modified Poisson (유병률비)
+
+| 함수 | 설명 | 반환값 |
+|------|------|--------|
+| `prf(data, formula)` | Modified Poisson (robust SE) | list |
+| `prTabf(result)` | PR (95% CI) 테이블 | htmlTable |
+
+### 2.5 E-value (민감도 분석)
+
+| 함수 | 설명 | 반환값 |
+|------|------|--------|
+| `evalf(RR, ci_lower, ci_upper)` | 측정되지 않은 교란 민감도 | list (콘솔 출력) |
+
+### 2.6 부가적 상호작용 (Additive Interaction)
+
+| 함수 | 설명 | 반환값 |
+|------|------|--------|
+| `interAdditivef(data, Y, X1, X2, covars)` | RERI, AP, S 계산 | list |
+| `interAdditiveTabf(result)` | 결과 HTML 테이블 | htmlTable |
 
 ---
 
@@ -186,6 +206,118 @@ multinomPlotf(mod, title = "Predictors of Job Strain Category")
 
 ---
 
+### 3.4 Modified Poisson Regression (유병률비)
+
+**유병률 > 10%일 때** 로지스틱 회귀의 OR은 PR을 과대추정합니다.
+Modified Poisson은 Robust (sandwich) SE를 사용하여 **PR을 직접 추정**합니다.
+
+```r
+# 필수 패키지
+install.packages(c("sandwich", "lmtest"))
+
+# Modified Poisson 실행
+result <- prf(df, msd ~ shift_work + age + sex)
+
+# 결과 테이블
+prTabf(result)
+```
+
+#### 출력 예시:
+```
+| Variables   | PR (95% CI)       | p-value |
+|-------------|-------------------|---------|
+| shift_work  | 1.35 (1.18-1.54)  | <0.001  |
+| age         | 1.02 (1.01-1.03)  | <0.001  |
+| sex_female  | 1.23 (1.08-1.40)  | 0.002   |
+```
+
+#### 언제 사용?
+- **유병률 > 10%**: OR 대신 PR 보고 권장
+- **횡단면 연구**: RR 해석이 적합한 경우
+- **유병률 연구**: 직접적인 유병률비 추정
+
+---
+
+### 3.5 E-value (민감도 분석)
+
+**측정되지 않은 교란요인**에 대한 민감도를 평가합니다.
+E-value는 관찰된 연관성을 완전히 설명하기 위해 필요한 **최소 교란 강도**입니다.
+
+```r
+# PR = 1.35 (95% CI: 1.18-1.54)인 경우
+evalf(RR = 1.35, ci_lower = 1.18, ci_upper = 1.54)
+```
+
+#### 출력 예시:
+```
+=== E-value Analysis ===
+Point Estimate (RR/PR): 1.35
+95% CI: 1.18 - 1.54
+
+E-value (point estimate): 2.02
+E-value (CI limit): 1.64
+
+Interpretation:
+  An unmeasured confounder would need to be associated with
+  both exposure and outcome by RR >= 2.02 to explain away
+  the observed effect.
+```
+
+#### 해석 가이드
+- **E-value > 2**: 측정되지 않은 교란이 강력해야 함 (비교적 견고)
+- **E-value ~ 1.5**: 약한 교란도 영향 가능 (주의 필요)
+- **E-value CI > 1**: 신뢰구간도 교란에 강건함
+
+---
+
+### 3.6 부가적 상호작용 (Additive Interaction)
+
+**공중보건학적 상호작용**을 평가합니다. 곱셈적 상호작용(OR × OR)과 달리,
+부가적 상호작용(RERI, AP, S)은 **실제 초과 위험**을 반영합니다.
+
+```r
+# 교대근무(X1) × 수면장애(X2) -> 우울증(Y)
+result <- interAdditivef(
+  data = df,
+  Y = "depression",
+  X1 = "shift_work",
+  X2 = "sleep_problem",
+  covars = c("age", "sex")
+)
+
+# 결과 테이블
+interAdditiveTabf(result)
+```
+
+#### 출력 예시:
+```
+=== Additive Interaction Analysis ===
+
+Odds Ratios (reference: neither exposure):
+  OR (X1 only): 1.25
+  OR (X2 only): 1.80
+  OR (both):    2.50
+
+Additive Interaction Measures:
+  RERI: 0.45 (95% CI: 0.12 to 0.78), p = 0.008
+  AP:   0.18 (95% CI: 0.05 to 0.31)
+  S:    1.43
+```
+
+#### 해석 기준
+
+| 지표 | 시너지 | 무효과 | 길항 |
+|------|--------|--------|------|
+| RERI | > 0 | = 0 | < 0 |
+| AP | > 0 | = 0 | < 0 |
+| S | > 1 | = 1 | < 1 |
+
+- **RERI (Relative Excess Risk)**: 상호작용으로 인한 초과 위험
+- **AP (Attributable Proportion)**: 이중 노출자 중 상호작용에 귀속되는 비율
+- **S (Synergy Index)**: 시너지 정도 (> 1: 시너지, < 1: 길항)
+
+---
+
 ## 4. 분석 가이드
 
 ### 4.1 매개분석 vs 경로분석 선택
@@ -240,6 +372,8 @@ multinomTabf(mod)
 |--------|------|------|
 | lavaan | 경로분석 (SEM) | `install.packages("lavaan")` |
 | nnet | 다항 로지스틱 | `install.packages("nnet")` |
+| sandwich | Modified Poisson (robust SE) | `install.packages("sandwich")` |
+| lmtest | Modified Poisson (coeftest) | `install.packages("lmtest")` |
 | mediation | 부트스트랩 매개분석 (선택) | `install.packages("mediation")` |
 
 ---
@@ -265,6 +399,7 @@ multinomTabf(mod)
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 0.0.2.0 | 2025 | PRf, evalf, interAdditivef 추가 |
 | 0.0.1.0 | 2025 | 초기 버전 (medf, pathf, multinomf) |
 
 ---
