@@ -1,0 +1,24 @@
+Package: advf
+Title: Advanced Analysis Functions for Public Health Research
+Version: 0.0.1.0
+Authors@R:
+    person("jinha", "yoon", , "jinha@dspubs.org", role = c("aut", "cre"),
+           comment = c(ORCID = "https://orcid.org/0000-0003-4198-2955"))
+Description: Provides advanced statistical analysis functions for epidemiological
+    research including mediation analysis, path analysis (SEM), and multinomial
+    logistic regression. Designed to complement the tabf package for the AMH Framework.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.3
+Imports:
+    dplyr,
+    tidyr,
+    broom,
+    htmlTable,
+    ggplot2,
+    stats
+Suggests:
+    lavaan,
+    nnet,
+    mediation
